@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!-- 1. 웹 이름 변경 -->
     <title>C언어 인터프리터</title>
     <style>
         /* CSS는 이전과 동일합니다 */
@@ -36,13 +35,16 @@
         <h2>C 코드</h2>
         <div class="code-area-wrapper">
             <textarea class="line-numbers" id="line-numbers-display" readonly>1</textarea>
-            <!-- 2. 초기 예제 코드 제거 -->
             <textarea id="codeInput" spellcheck="false">
 #include <stdio.h>
 
 int main(void) {
-    // 여기에 코드를 작성하세요.
+    int k; // 단일 선언 테스트
     
+    for (int i = 0; i < 2; i++) {
+        printf("Loop 1: %d\n", i);
+    }
+
     return 0;
 }
 </textarea>
@@ -60,14 +62,15 @@ int main(void) {
 </div>
 
 <script>
-// JavaScript 코드는 이전과 완전히 동일합니다.
 document.addEventListener('DOMContentLoaded', () => {
+    // === 기본 변수 및 요소 ===
     const codeInput = document.getElementById('codeInput'), runButton = document.getElementById('runButton'), visualizeButton = document.getElementById('visualizeButton'), stopButton = document.getElementById('stopButton'), outputArea = document.getElementById('outputArea'), lineNumbersDisplay = document.getElementById('line-numbers-display');
     let memory, isRunning, stopExecution, activeKeydownHandler, pc, loopStack, braceMap, lines, exitCode;
     const EXECUTION_DELAY = 1600;
     const RESERVED_WORDS = new Set(['int', 'float', 'double', 'char', 'kor', 'void', 'main', 'printf', 'scanf', 'for', 'return']);
     const VARIABLE_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
     
+    // === 모든 함수를 먼저 선언 ===
     const validateVariableName = (name) => { if (RESERVED_WORDS.has(name.trim())) throw new Error(`예약어 '${name}'는 변수명으로 사용할 수 없습니다.`); if (!VARIABLE_NAME_REGEX.test(name.trim())) throw new Error(`잘못된 변수명: '${name}'`); };
     const castToType = (value, type) => {
         let evaluatedValue = value;
@@ -93,7 +96,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const expr = expression.trim();
         const parseRecursive = (subExpr) => {
             subExpr = subExpr.trim();
-            if (subExpr.startsWith('(') && subExpr.endsWith(')')) { const inner = subExpr.substring(1, subExpr.length - 1); let parenCount = 0; let isWrapped = true; for(let i=0; i<inner.length; i++) { if(inner[i] === '(') parenCount++; if(inner[i] === ')') parenCount--; if(parenCount < 0) { isWrapped = false; break; } } if(parenCount === 0 && isWrapped) return parseRecursive(inner); }
+            if (subExpr.startsWith('(') && subExpr.endsWith(')')) {
+                const inner = subExpr.substring(1, subExpr.length - 1);
+                let parenCount = 0; let isWrapped = true;
+                for(let i=0; i<inner.length; i++) {
+                    if(inner[i] === '(') parenCount++;
+                    if(inner[i] === ')') parenCount--;
+                    if(parenCount < 0) { isWrapped = false; break; }
+                }
+                if(parenCount === 0 && isWrapped) return parseRecursive(inner);
+            }
             const operatorsByPrecedence = [ /(<=|>=|==|!=|<|>)/, /[+\-]/, /[*\/]/ ];
             for (const operators of operatorsByPrecedence) {
                 let parenCount = 0;
@@ -141,15 +153,50 @@ document.addEventListener('DOMContentLoaded', () => {
         let match;
         
         match = trimmed.match(/^return\s+(.+)/);
-        if (match) { exitCode = evaluateExpression(match[1]); pc = lines.length; return; }
+        if (match) {
+            // *** 수정: ; 제거 ***
+            exitCode = evaluateExpression(match[1].trim());
+            pc = lines.length;
+            return;
+        }
+
         match = trimmed.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)(\+\+|--)\s*$/) || trimmed.match(/^\s*(\+\+|--)([a-zA-Z_][a-zA-Z0-9_]*)\s*$/);
         if (match) { const varName = match[1] || match[2]; const op = match[2] || match[1]; if (memory[varName] === undefined) throw new Error(`변수 '${varName}'이(가) 정의되지 않았습니다.`); if (memory[varName].type !== 'int') throw new Error(`증감 연산자는 int 타입에만 사용할 수 있습니다.`); if (op === '++') memory[varName].value++; else memory[varName].value--; return; }
+
         match = trimmed.match(/^\s*(int|float|double|char|kor)\s+(.+)/);
-        if (match) { const type = match[1]; const declarations = match[2].split(',').map(d => d.trim()); for (const decl of declarations) { const parts = decl.split('=').map(p => p.trim()); const name = parts[0]; validateVariableName(name); if (memory[name] !== undefined) throw new Error(`변수 '${name}'가 이미 정의되었습니다.`); if (parts.length === 2) { const value = castToType(parts[1], type); memory[name] = { type, value }; } else { memory[name] = { type, value: null }; } } return; }
+        if (match) {
+            const type = match[1]; const declarations = match[2].split(',').map(d => d.trim());
+            for (const decl of declarations) {
+                const parts = decl.split('=').map(p => p.trim());
+                const name = parts[0];
+                validateVariableName(name);
+                if (memory[name] !== undefined) throw new Error(`변수 '${name}'가 이미 정의되었습니다.`);
+                if (parts.length === 2) { const value = castToType(parts[1], type); memory[name] = { type, value }; }
+                else { memory[name] = { type, value: null }; }
+            }
+            return;
+        }
+
         match = trimmed.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)/);
         if (match) { const name = match[1]; validateVariableName(name); if (memory[name] === undefined) throw new Error(`변수 '${name}'이(가) 정의되지 않았습니다.`); memory[name].value = castToType(match[2], memory[name].type); return; }
+        
         match = trimmed.match(/^\s*printf\s*\((.*)\)/);
-        if (match) { const argsStr = match[1]; const args = argsStr.match(/(".*?"|'.*?'|[^,]+)/g); if (!args) { throw new Error("printf 함수는 최소 1개의 인자가 필요합니다."); } const processedArgs = args.map(s => s.trim()); let formatString = evaluateExpression(processedArgs[0]); let argIndex = 1; if (formatString.includes('%') && processedArgs.length > 1) { formatString = formatString.replace(/%[dfcsKk]/g, specifier => { if (argIndex >= processedArgs.length) throw new Error("printf의 형식 지정자 개수와 인자 개수가 맞지 않습니다."); const argValue = evaluateExpression(processedArgs[argIndex]); argIndex++; return argValue; }); } logOutput(formatString); return; }
+        if (match) {
+            const argsStr = match[1]; const args = argsStr.match(/(".*?"|'.*?'|[^,]+)/g);
+            if (!args) { throw new Error("printf 함수는 최소 1개의 인자가 필요합니다."); }
+            const processedArgs = args.map(s => s.trim());
+            let formatString = evaluateExpression(processedArgs[0]); let argIndex = 1;
+            if (formatString.includes('%') && processedArgs.length > 1) {
+                 formatString = formatString.replace(/%[dfcsKk]/g, specifier => {
+                    if (argIndex >= processedArgs.length) throw new Error("printf의 형식 지정자 개수와 인자 개수가 맞지 않습니다.");
+                    const argValue = evaluateExpression(processedArgs[argIndex]);
+                    argIndex++; return argValue;
+                });
+            }
+            logOutput(formatString);
+            return;
+        }
+
         match = trimmed.match(/^\s*scanf\s*\(\s*"(%[dfcsKk])"\s*,\s*&([a-zA-Z_][a-zA-Z0-9_]*)\s*\)/);
         if (match) { await handleScanf(match[1], match[2].trim(), isVisual); return; }
         
@@ -191,8 +238,10 @@ document.addEventListener('DOMContentLoaded', () => {
     
     const getMeaning = (line, currentPc) => {
         line = line.trim();
-        let match = line.match(/^return\s+(.+);?/);
-        if (match) return [`값 '${match[1]}'을(를) 반환하고 프로그램을 종료합니다.`];
+        // *** 수정: 세미콜론을 제거하고 캡처 ***
+        let match = line.match(/^return\s+(.+?);?$/);
+        if (match) return [`값 '${match[1].trim()}'을(를) 반환하고 프로그램을 종료합니다.`];
+
         match = line.match(/^for\s*\((.*);(.*);(.*)\)/);
         if (match) { const loop = loopStack.find(l => l.startPc === currentPc); if (!loop) return [`for 루프 시작 (초기화: ${match[1].trim()})`]; else return [`for 루프 조건 검사 (${match[2].trim()})`]; }
         if (line.startsWith('}')) { const loop = loopStack[loopStack.length - 1]; if (loop && braceMap[loop.startPc] === pc) return [`for 루프의 끝, 증감식 실행 (${loop.increment})`]; return [`블록을 나옵니다.`]; }
@@ -204,8 +253,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (match) return [`printf 함수 호출`];
         match = line.match(/^\s*scanf\s*\(\s*"(%[dfcsKk])"\s*,\s*&([a-zA-Z_][a-zA-Z0-9_]*)\s*\);?/);
         if (match) return [`scanf 함수 호출`];
-        match = line.match(/^\s*(int|float|double|char|kor)\s+(.+);?/);
+
+        // *** 수정: 세미콜론을 제거하고 캡처 ***
+        match = line.match(/^\s*(int|float|double|char|kor)\s+(.+?);?$/);
         if (match) { const type = match[1]; const declarations = match[2].split(',').map(d => d.trim()); const messages = []; const varNames = declarations.map(d => d.split('=')[0].trim()); messages.push(`${type} 타입의 변수 [${varNames.join(', ')}] 을(를) 선언합니다.`); declarations.forEach(decl => { const parts = decl.split('=').map(p => p.trim()); if (parts.length === 2) { messages.push(`변수 '${parts[0]}'을(를) 값 '${parts[1]}'(으)로 초기화합니다.`); } }); return messages; }
+        
         return [`구문 실행: ${line}`];
     };
 
