@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 1. 웹 이름 변경 -->
+    <title>C언어 인터프리터</title>
+    <style>
+        /* CSS는 이전과 동일합니다 */
+        :root { --editor-font-size: 14px; --editor-line-height: 1.5; --editor-padding-top: 10px; --editor-padding-left: 45px; }
+        body { font-family: 'Malgun Gothic', sans-serif; background-color: #1e1e1e; color: #d4d4d4; display: flex; justify-content: center; align-items: flex-start; padding: 20px; height: 100vh; margin: 0; box-sizing: border-box; }
+        .container { display: flex; width: 95%; max-width: 1400px; height: 90vh; gap: 20px; }
+        .editor-container, .output-container { flex: 1; display: flex; flex-direction: column; background-color: #252526; border-radius: 8px; overflow: hidden; border: 1px solid #3c3c3c; }
+        h2 { background-color: #007acc; color: white; padding: 10px 15px; margin: 0; font-size: 16px; }
+        .code-area-wrapper { position: relative; flex-grow: 1; overflow: hidden; font-family: 'Consolas', 'Monaco', monospace; font-size: var(--editor-font-size); line-height: var(--editor-line-height); }
+        textarea.line-numbers, textarea#codeInput { position: absolute; top: 0; left: 0; width: 100%; height: 100%; padding: var(--editor-padding-top) 10px; box-sizing: border-box; background: transparent; color: #d4d4d4; border: none; outline: none; resize: none; overflow-y: scroll; }
+        textarea.line-numbers { width: var(--editor-padding-left); text-align: right; color: #858585; user-select: none; z-index: 2; overflow: hidden; }
+        textarea#codeInput { padding-left: var(--editor-padding-left); text-rendering: auto; z-index: 3; }
+        .button-group { display: flex; }
+        .button-group button { flex-grow: 1; background-color: #0e639c; color: white; border: none; padding: 12px; font-size: 16px; cursor: pointer; transition: background-color 0.2s; }
+        .button-group button:hover { background-color: #007acc; }
+        .button-group button:disabled { background-color: #555; cursor: not-allowed; }
+        #stopButton { background-color: #c74646; }
+        #stopButton:hover { background-color: #e06c75; }
+        pre#outputArea { flex-grow: 1; background-color: #1e1e1e; padding: 15px; margin: 0; white-space: pre-wrap; word-wrap: break-word; font-family: 'Consolas', 'Monaco', monospace; font-size: 14px; overflow-y: auto; }
+        .log-trace { color: #808080; }
+        .log-output { color: #d4d4d4; }
+        .log-error { color: #f48771; font-weight: bold; }
+        #cursor { display: inline-block; background-color: #d4d4d4; width: 2px; height: 16px; animation: blink 1s step-end infinite; vertical-align: middle; }
+        @keyframes blink { from, to { background-color: transparent } 50% { background-color: #d4d4d4; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="editor-container">
+        <h2>C 코드</h2>
+        <div class="code-area-wrapper">
+            <textarea class="line-numbers" id="line-numbers-display" readonly>1</textarea>
+            <!-- 2. 초기 예제 코드 제거 -->
+            <textarea id="codeInput" spellcheck="false">
+#include <stdio.h>
+
+int main(void) {
+    // 여기에 코드를 작성하세요.
+    
+    return 0;
+}
+</textarea>
+        </div>
+        <div class="button-group">
+            <button id="runButton">빠른 실행</button>
+            <button id="visualizeButton">흐름 보기</button>
+            <button id="stopButton" disabled>중단 및 초기화</button>
+        </div>
+    </div>
+    <div class="output-container">
+        <h2>실행 결과 및 로그</h2>
+        <pre id="outputArea"></pre>
+    </div>
+</div>
+
+<script>
+// JavaScript 코드는 이전과 완전히 동일합니다.
+document.addEventListener('DOMContentLoaded', () => {
+    const codeInput = document.getElementById('codeInput'), runButton = document.getElementById('runButton'), visualizeButton = document.getElementById('visualizeButton'), stopButton = document.getElementById('stopButton'), outputArea = document.getElementById('outputArea'), lineNumbersDisplay = document.getElementById('line-numbers-display');
+    let memory, isRunning, stopExecution, activeKeydownHandler, pc, loopStack, braceMap, lines, exitCode;
+    const EXECUTION_DELAY = 1600;
+    const RESERVED_WORDS = new Set(['int', 'float', 'double', 'char', 'kor', 'void', 'main', 'printf', 'scanf', 'for', 'return']);
+    const VARIABLE_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+    
+    const validateVariableName = (name) => { if (RESERVED_WORDS.has(name.trim())) throw new Error(`예약어 '${name}'는 변수명으로 사용할 수 없습니다.`); if (!VARIABLE_NAME_REGEX.test(name.trim())) throw new Error(`잘못된 변수명: '${name}'`); };
+    const castToType = (value, type) => {
+        let evaluatedValue = value;
+        if (typeof value === 'string') {
+            try { evaluatedValue = evaluateExpression(value); } catch(e) { /* 평가 실패 시 원본 사용 */ }
+        }
+        switch(type) {
+            case 'int': if (isNaN(parseInt(evaluatedValue, 10))) throw new Error("정수 형식에 맞지 않습니다."); return parseInt(evaluatedValue, 10);
+            case 'float': case 'double': if (isNaN(parseFloat(evaluatedValue))) throw new Error("실수 형식에 맞지 않습니다."); return parseFloat(evaluatedValue);
+            case 'char': case 'kor': return String(evaluatedValue)[0] || '';
+            default: return evaluatedValue;
+        }
+    };
+    const updateLineNumbers = () => { const lineCount = codeInput.value.split('\n').length; lineNumbersDisplay.value = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n'); };
+    const syncScroll = () => { lineNumbersDisplay.scrollTop = codeInput.scrollTop; };
+    const logTrace = (message, lineNumber) => { const prefix = lineNumber ? `[라인 ${lineNumber}] ` : ''; outputArea.innerHTML += `<span class="log-trace">${prefix}${message}</span>\n`; outputArea.scrollTop = outputArea.scrollHeight; };
+    const logOutput = (message) => { outputArea.innerHTML += `<span class="log-output">${message.replace(/\\n/g, '\n')}</span>`; outputArea.scrollTop = outputArea.scrollHeight; };
+    const logError = (message, lineNumber) => { outputArea.innerHTML += `<span class="log-error">에러 (라인 ${lineNumber}): ${message}</span>\n`; outputArea.scrollTop = outputArea.scrollHeight; };
+    const buildBraceMap = (lines) => { const map = {}; const stack = []; lines.forEach((line, i) => { if (line.includes('{')) stack.push(i); if (line.includes('}')) { if (stack.length > 0) { const start = stack.pop(); map[start] = i; map[i] = start; } else { throw new Error(`${i+1}라인: 짝이 맞지 않는 '}'가 있습니다.`)} }}); if(stack.length > 0) throw new Error(`${stack[0]+1}라인: 짝이 맞지 않는 '{'가 있습니다.`); return map; };
+    
+    const evaluateExpression = (expression) => {
+        if (typeof expression !== 'string') return expression;
+        const expr = expression.trim();
+        const parseRecursive = (subExpr) => {
+            subExpr = subExpr.trim();
+            if (subExpr.startsWith('(') && subExpr.endsWith(')')) { const inner = subExpr.substring(1, subExpr.length - 1); let parenCount = 0; let isWrapped = true; for(let i=0; i<inner.length; i++) { if(inner[i] === '(') parenCount++; if(inner[i] === ')') parenCount--; if(parenCount < 0) { isWrapped = false; break; } } if(parenCount === 0 && isWrapped) return parseRecursive(inner); }
+            const operatorsByPrecedence = [ /(<=|>=|==|!=|<|>)/, /[+\-]/, /[*\/]/ ];
+            for (const operators of operatorsByPrecedence) {
+                let parenCount = 0;
+                for (let i = subExpr.length - 1; i >= 0; i--) {
+                    const char = subExpr[i];
+                    if (char === ')') parenCount++; else if (char === '(') parenCount--;
+                    else if (parenCount === 0) {
+                        const twoCharOp = subExpr.substring(i - 1, i + 1);
+                        if (operators.test(twoCharOp) && twoCharOp.length === 2) { const left = parseRecursive(subExpr.substring(0, i - 1)); const right = parseRecursive(subExpr.substring(i + 1)); switch(twoCharOp) { case '<=': return left <= right; case '>=': return left >= right; case '==': return left == right; case '!=': return left != right; } }
+                        if (operators.test(char)) { const left = parseRecursive(subExpr.substring(0, i)); const right = parseRecursive(subExpr.substring(i + 1)); switch(char) { case '<': return left < right; case '>': return left > right; case '+': return left + right; case '-': return left - right; case '*': return left * right; case '/': return left / right; } }
+                    }
+                }
+            }
+            if (memory[subExpr] !== undefined) return memory[subExpr].value;
+            if (!isNaN(parseFloat(subExpr)) && isFinite(subExpr)) return parseFloat(subExpr);
+            if (subExpr.startsWith('"') && subExpr.endsWith('"')) return subExpr.substring(1, subExpr.length-1);
+            if (subExpr.startsWith("'") && subExpr.endsWith("'")) return subExpr.substring(1, subExpr.length-1);
+            throw new Error(`알 수 없는 표현식: ${subExpr}`);
+        }
+        return parseRecursive(expr);
+    };
+
+    const handleScanf = (format, varTarget, isVisual) => new Promise(async (resolve, reject) => {
+        let userInput = ''; let cursorEl = document.createElement('span'); cursorEl.id = 'cursor'; let textNode = document.createTextNode(''); outputArea.appendChild(textNode); outputArea.appendChild(cursorEl);
+        const keydownHandler = (e) => {
+            if (stopExecution) { window.removeEventListener('keydown', activeKeydownHandler); activeKeydownHandler = null; cursorEl.remove(); textNode.remove(); return reject(new Error('실행이 중단되었습니다.')); }
+            e.preventDefault();
+            if (e.key === 'Enter') {
+                window.removeEventListener('keydown', activeKeydownHandler); activeKeydownHandler = null; cursorEl.remove(); textNode.textContent += '\n';
+                try {
+                    const targetMemoryObject = memory[varTarget];
+                    if (!targetMemoryObject) throw new Error(`변수 '${varTarget}'이(가) 정의되지 않았습니다.`);
+                    targetMemoryObject.value = castToType(userInput, targetMemoryObject.type);
+                    resolve();
+                } catch (err) { reject(err); }
+            } else if (e.key === 'Backspace') { userInput = userInput.slice(0, -1); textNode.textContent = userInput; }
+            else if (e.key.length === 1) { userInput += e.key; textNode.textContent = userInput; }
+        };
+        activeKeydownHandler = keydownHandler; window.addEventListener('keydown', activeKeydownHandler);
+    });
+
+    const executeSingleStatement = async (statement, isVisual) => {
+        const trimmed = statement.trim().replace(/;$/, '');
+        if (trimmed.length === 0) return;
+        let match;
+        
+        match = trimmed.match(/^return\s+(.+)/);
+        if (match) { exitCode = evaluateExpression(match[1]); pc = lines.length; return; }
+        match = trimmed.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)(\+\+|--)\s*$/) || trimmed.match(/^\s*(\+\+|--)([a-zA-Z_][a-zA-Z0-9_]*)\s*$/);
+        if (match) { const varName = match[1] || match[2]; const op = match[2] || match[1]; if (memory[varName] === undefined) throw new Error(`변수 '${varName}'이(가) 정의되지 않았습니다.`); if (memory[varName].type !== 'int') throw new Error(`증감 연산자는 int 타입에만 사용할 수 있습니다.`); if (op === '++') memory[varName].value++; else memory[varName].value--; return; }
+        match = trimmed.match(/^\s*(int|float|double|char|kor)\s+(.+)/);
+        if (match) { const type = match[1]; const declarations = match[2].split(',').map(d => d.trim()); for (const decl of declarations) { const parts = decl.split('=').map(p => p.trim()); const name = parts[0]; validateVariableName(name); if (memory[name] !== undefined) throw new Error(`변수 '${name}'가 이미 정의되었습니다.`); if (parts.length === 2) { const value = castToType(parts[1], type); memory[name] = { type, value }; } else { memory[name] = { type, value: null }; } } return; }
+        match = trimmed.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)/);
+        if (match) { const name = match[1]; validateVariableName(name); if (memory[name] === undefined) throw new Error(`변수 '${name}'이(가) 정의되지 않았습니다.`); memory[name].value = castToType(match[2], memory[name].type); return; }
+        match = trimmed.match(/^\s*printf\s*\((.*)\)/);
+        if (match) { const argsStr = match[1]; const args = argsStr.match(/(".*?"|'.*?'|[^,]+)/g); if (!args) { throw new Error("printf 함수는 최소 1개의 인자가 필요합니다."); } const processedArgs = args.map(s => s.trim()); let formatString = evaluateExpression(processedArgs[0]); let argIndex = 1; if (formatString.includes('%') && processedArgs.length > 1) { formatString = formatString.replace(/%[dfcsKk]/g, specifier => { if (argIndex >= processedArgs.length) throw new Error("printf의 형식 지정자 개수와 인자 개수가 맞지 않습니다."); const argValue = evaluateExpression(processedArgs[argIndex]); argIndex++; return argValue; }); } logOutput(formatString); return; }
+        match = trimmed.match(/^\s*scanf\s*\(\s*"(%[dfcsKk])"\s*,\s*&([a-zA-Z_][a-zA-Z0-9_]*)\s*\)/);
+        if (match) { await handleScanf(match[1], match[2].trim(), isVisual); return; }
+        
+        throw new Error(`처리할 수 없는 구문입니다: ${trimmed}`);
+    };
+    
+    const processCurrentLine = async (isVisual) => {
+        if (pc >= lines.length) return;
+        const line = lines[pc].trim();
+        if (line.length === 0 || line.startsWith("//") || line.startsWith("#") || line.match(/^\s*(void|int)\s+main\s*\(.*\)\s*\{?/) || line === '{') {
+            pc++; return;
+        }
+        
+        let match = line.match(/^for\s*\((.*);(.*);(.*)\)/);
+        if (match) {
+            let loop = loopStack.find(l => l.startPc === pc);
+            if (!loop) {
+                await executeSingleStatement(match[1].trim(), isVisual);
+                loop = { type: 'for', startPc: pc, condition: match[2].trim(), increment: match[3].trim() };
+                loopStack.push(loop);
+            }
+            if (evaluateExpression(loop.condition)) pc++;
+            else { loopStack.pop(); pc = braceMap[pc] + 1; }
+            return;
+        }
+        
+        if (line.startsWith('}')) {
+            const loop = loopStack[loopStack.length - 1];
+            if (loop && braceMap[loop.startPc] === pc) {
+                await executeSingleStatement(loop.increment, isVisual);
+                pc = loop.startPc;
+            } else pc++;
+            return;
+        }
+        
+        await executeSingleStatement(line, isVisual);
+        if (pc < lines.length && !stopExecution) pc++;
+    };
+    
+    const getMeaning = (line, currentPc) => {
+        line = line.trim();
+        let match = line.match(/^return\s+(.+);?/);
+        if (match) return [`값 '${match[1]}'을(를) 반환하고 프로그램을 종료합니다.`];
+        match = line.match(/^for\s*\((.*);(.*);(.*)\)/);
+        if (match) { const loop = loopStack.find(l => l.startPc === currentPc); if (!loop) return [`for 루프 시작 (초기화: ${match[1].trim()})`]; else return [`for 루프 조건 검사 (${match[2].trim()})`]; }
+        if (line.startsWith('}')) { const loop = loopStack[loopStack.length - 1]; if (loop && braceMap[loop.startPc] === pc) return [`for 루프의 끝, 증감식 실행 (${loop.increment})`]; return [`블록을 나옵니다.`]; }
+        match = line.match(/^\s*([a-zA-Z_]\w*)(\+\+|--);?/);
+        if(match) return [`변수 '${match[1]}'의 값을 1 ${match[2] === '++' ? '증가' : '감소'}시킵니다.`];
+        const assignmentMatch = line.match(/^\s*([a-zA-Z_]\w*(?:\[.+\])?)\s*=\s*(.+);?/);
+        if(assignmentMatch) return [`'${assignmentMatch[1]}'에 값 '${assignmentMatch[2].replace(";", "")}'(을)를 할당합니다.`];
+        match = line.match(/^\s*printf\s*\((.*)\);?/);
+        if (match) return [`printf 함수 호출`];
+        match = line.match(/^\s*scanf\s*\(\s*"(%[dfcsKk])"\s*,\s*&([a-zA-Z_][a-zA-Z0-9_]*)\s*\);?/);
+        if (match) return [`scanf 함수 호출`];
+        match = line.match(/^\s*(int|float|double|char|kor)\s+(.+);?/);
+        if (match) { const type = match[1]; const declarations = match[2].split(',').map(d => d.trim()); const messages = []; const varNames = declarations.map(d => d.split('=')[0].trim()); messages.push(`${type} 타입의 변수 [${varNames.join(', ')}] 을(를) 선언합니다.`); declarations.forEach(decl => { const parts = decl.split('=').map(p => p.trim()); if (parts.length === 2) { messages.push(`변수 '${parts[0]}'을(를) 값 '${parts[1]}'(으)로 초기화합니다.`); } }); return messages; }
+        return [`구문 실행: ${line}`];
+    };
+
+    const setUIState = (state) => { if (state === 'running') { isRunning = true; stopExecution = false; runButton.disabled = true; visualizeButton.disabled = true; stopButton.disabled = false; codeInput.readOnly = true; } else { isRunning = false; runButton.disabled = false; visualizeButton.disabled = false; stopButton.disabled = !outputArea.innerHTML.trim(); codeInput.readOnly = false; } };
+    
+    const execute = async (isVisual) => {
+        setUIState('running');
+        memory = {}; outputArea.innerHTML = ''; pc = 0; loopStack = []; exitCode = null;
+        lines = codeInput.value.split('\n');
+        try { braceMap = buildBraceMap(lines); } catch(e) { logError(e.message, "N/A"); setUIState('idle'); return; }
+        const delay = ms => new Promise(res => setTimeout(res, ms));
+        try {
+            while (pc < lines.length) {
+                if (stopExecution) throw new Error('실행이 중단되었습니다.');
+                if (isVisual) {
+                    const lineForMeaning = lines[pc] ? lines[pc].trim() : "";
+                    if(lineForMeaning.length > 0 && !lineForMeaning.startsWith("//") && !lineForMeaning.startsWith("#") && !lineForMeaning.startsWith("{") && !lineForMeaning.match(/^\s*(void|int)\s+main\s*\(.*\)\s*\{?/)) {
+                        const meanings = getMeaning(lineForMeaning, pc);
+                        if(meanings) {
+                           for(const meaning of meanings) {
+                                if (stopExecution) throw new Error('실행이 중단되었습니다.');
+                                logTrace(meaning, pc + 1);
+                                await delay(EXECUTION_DELAY / meanings.length);
+                           }
+                        }
+                    }
+                }
+                await processCurrentLine(isVisual);
+            }
+            if (!stopExecution) {
+                if (exitCode !== null) { logTrace(`프로그램이 종료 코드 ${exitCode}(으)로 종료되었습니다.`); }
+                else { logTrace("프로그램 실행이 완료되었습니다."); }
+            }
+        } catch (e) {
+            if (!stopExecution) logError(e.message, pc + 1);
+        } finally {
+            setUIState('idle');
+        }
+    };
+    
+    stopButton.addEventListener('click', () => {
+        stopExecution = true;
+        if (activeKeydownHandler) { window.removeEventListener('keydown', activeKeydownHandler); activeKeydownHandler = null; }
+        outputArea.innerHTML = ''; memory = {};
+        setUIState('idle');
+    });
+    runButton.addEventListener('click', () => execute(false));
+    visualizeButton.addEventListener('click', () => execute(true));
+    codeInput.addEventListener('input', updateLineNumbers);
+    codeInput.addEventListener('scroll', syncScroll);
+    updateLineNumbers();
+});
+</script>
+</body>
+</html>
